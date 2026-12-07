@@ -17,7 +17,8 @@ Default PIN: `1234`.
 | Key | Meaning |
 |---|---|
 | `pinSha256` | SHA-256 of the PIN (`printf '1234' \| shasum -a 256`) |
-| `blockedWords` | whole words matched in the URL, case and accents ignored |
+| `blockedWords` | whole words matched in the URL, case and accents ignored; also catches leetspeak (`b3t`, `p0rn`) and digits glued on (`bet365`) |
+| `blockedSites` | domains blocked with all their subdomains (`betano.com` also blocks `www.betano.com`); lowercase, no `www.` |
 | `minEstimatedAge` | median estimated age needed to unlock (23 = margin over 18) |
 | `unlockMinutes` | how long an unlocked URL stays open; cleared when the browser closes |
 
@@ -35,7 +36,7 @@ Before the age estimate, the person looks straight at the camera. After a random
 
 - **Liveness is basic.** It stops a still photo and a pre-recorded video, but an adult in front of the camera following the prompt for the child (or a live video call) still passes. Real liveness (skin texture, depth) needs a specialised model.
 - **Age estimates are rough.** face-api.js's age model often misses by several years, and does worse on some skin tones. Treat it as a demo of the flow, not a reliable gate.
-- **Matching is URL-only.** Page content and search suggestions are not checked. Variants like `bet365` need their own entry.
+- **Matching is URL-only.** Page content and search suggestions are not checked. Words glued to other letters (`betano`, `sitedeaposta`) and spaced-out spellings (`p.o.r.n`) need their own entry, or their domain in `blockedSites`.
 - **The PIN hash sits in the bundle.** A 4-digit PIN can be brute-forced from it. The admin should keep it server-side.
 
 ## Test
