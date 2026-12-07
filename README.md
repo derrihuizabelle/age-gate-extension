@@ -45,4 +45,11 @@ Before the age estimate, the person looks straight at the camera. After a random
 node test/matcher.test.mjs && node test/liveness.test.mjs
 ```
 
+End to end, in a real Chromium with a fake camera (blocking, PIN, camera without a face):
+
+```sh
+pip install playwright && playwright install chromium   # once, in a venv
+python test/e2e.py
+```
+
 Third-party: `vendor/face-api.esm.js` and `models/` come from [@vladmandic/face-api](https://github.com/vladmandic/face-api) 1.7.15 (MIT, see `vendor/face-api.LICENSE`).
