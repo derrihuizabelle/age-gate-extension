@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page blocked</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>This page is blocked</h1>
+    <p>It matches a word on the list your family set up. An adult can unlock it with a quick age check or the parent PIN.</p>
+    <div class="actions">
+      <button class="primary" id="check">Check age with camera</button>
+      <button id="pin-open">Parent PIN</button>
+      <button id="leave">Go back</button>
+    </div>
+  </main>
+
+  <dialog id="consent" aria-labelledby="consent-title">
+    <h2 id="consent-title">Age check with your camera</h2>
+    <p>The camera estimates your age on this computer, in real time.</p>
+    <p><strong>Nothing is recorded, saved or sent anywhere.</strong> The camera turns off as soon as the check ends.</p>
+    <p class="small">If you decline, the page stays blocked.</p>
+    <div class="actions">
+      <button class="primary" id="accept">Accept</button>
+      <button id="decline">Decline</button>
+    </div>
+  </dialog>
+
+  <dialog id="pin" aria-labelledby="pin-title">
+    <h2 id="pin-title">Parent PIN</h2>
+    <form id="pin-form">
+      <label for="pin-input">PIN</label><br>
+      <input id="pin-input" type="password" inputmode="numeric" autocomplete="off" required>
+      <p class="status" id="pin-status" role="status"></p>
+      <div class="actions">
+        <button class="primary" type="submit">Unlock</button>
+        <button type="button" id="pin-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="blocked.js"></script>
+</body>
+</html>

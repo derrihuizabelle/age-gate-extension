@@ -1,0 +1,47 @@
+# Age Gate (prototype)
+
+Chrome extension (Manifest V3). When a URL or search contains a word from the list, the page is blocked. An adult can unlock it with an on-device age estimate from the camera, after explicit consent, or with a parent PIN. Declining keeps the page blocked.
+
+## Run it
+
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. Click **Load unpacked** and pick this folder.
+3. Search for `site de aposta` on Google.
+
+Default PIN: `1234`.
+
+## Config
+
+`config.json` stands in for the future parent admin. `config.js` → `loadConfig()` is the only place that reads it.
+
+| Key | Meaning |
+|---|---|
+| `pinSha256` | SHA-256 of the PIN (`printf '1234' \| shasum -a 256`) |
+| `blockedWords` | whole words matched in the URL, case and accents ignored |
+| `minEstimatedAge` | median estimated age needed to unlock (23 = margin over 18) |
+| `unlockMinutes` | how long an unlocked URL stays open; cleared when the browser closes |
+
+## Liveness check
+
+Before the age estimate, the person looks straight at the camera. After a random 1 to 4 second wait, they are asked to turn their head to a random side (left or right), within 3 seconds. Moving before the prompt, turning the wrong way or not turning keeps the page blocked. The turn is measured from face landmarks (`liveness.js`).
+
+## Privacy, as built
+
+- Frames stay in memory, inside the extension page. Nothing writes them to disk or storage.
+- The CSP sets `connect-src 'self'`, and the extension has no host permissions, so its pages cannot send data out.
+- The camera stops when the check ends, whether it passes, fails or errors.
+
+## What it cannot do (yet)
+
+- **Liveness is basic.** It stops a still photo and a pre-recorded video, but an adult in front of the camera following the prompt for the child (or a live video call) still passes. Real liveness (skin texture, depth) needs a specialised model.
+- **Age estimates are rough.** face-api.js's age model often misses by several years, and does worse on some skin tones. Treat it as a demo of the flow, not a reliable gate.
+- **Matching is URL-only.** Page content and search suggestions are not checked. Variants like `bet365` need their own entry.
+- **The PIN hash sits in the bundle.** A 4-digit PIN can be brute-forced from it. The admin should keep it server-side.
+
+## Test
+
+```sh
+node test/matcher.test.mjs && node test/liveness.test.mjs
+```
+
+Third-party: `vendor/face-api.esm.js` and `models/` come from [@vladmandic/face-api](https://github.com/vladmandic/face-api) 1.7.15 (MIT, see `vendor/face-api.LICENSE`).

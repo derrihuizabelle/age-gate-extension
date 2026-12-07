@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Age check</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>Age check</h1>
+    <p>Look at the camera. Nothing is recorded or sent.</p>
+    <video id="video" autoplay muted playsinline aria-label="Live camera preview"></video>
+    <p class="status" id="status" role="status">Starting camera…</p>
+    <div class="actions">
+      <button id="back" hidden>Back</button>
+    </div>
+  </main>
+  <script type="module" src="verify.js"></script>
+</body>
+</html>
