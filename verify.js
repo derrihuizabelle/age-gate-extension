@@ -103,7 +103,8 @@ async function run() {
     const ages = await estimateAges();
     const result = decide(ages, minEstimatedAge);
     // Frames were only held in memory; nothing above writes them anywhere.
-    console.info('[age-gate] result', result.reason, result.pass);
+    console.info('[age-gate] result', result.reason, result.pass,
+      { median: ages.length && Math.round(median(ages)), minEstimatedAge, ages: ages.map(Math.round) });
 
     if (result.pass) {
       await allowUrl(target, unlockMinutes);

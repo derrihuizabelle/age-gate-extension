@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE · Age gate verification flow</title>
+<!-- PROTOTYPE, throwaway. Not loaded by the extension. Open by double-click. -->
+<style>
+  :root { --accent: #3b5bdb; --ink: #1f2328; --muted: #656d76; --line: #d8dee4; --bg: #f6f8fa; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: var(--ink); background: #fff; }
+  main { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 32px 0 12px; }
+  .lede { color: var(--muted); max-width: 70ch; margin: 0; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 600; color: #9a6700; background: #fff8c5; border-radius: 4px; padding: 1px 6px; margin-bottom: 8px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+  .panel { border: 1px solid var(--line); border-radius: 8px; padding: 16px; background: var(--bg); }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; font-weight: 500; }
+  dd.changed { color: var(--accent); }
+  .note { margin-top: 14px; padding: 10px 12px; border-left: 3px solid var(--accent); background: #fff; }
+  .note.bad { border-color: #cf222e; }
+  .note.good { border-color: #1a7f37; }
+  .group { margin-bottom: 14px; }
+  .group b { display: block; font-size: 13px; color: var(--muted); font-weight: 500; margin-bottom: 6px; }
+  button { font: inherit; font-size: 14px; padding: 6px 12px; margin: 0 6px 6px 0; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; padding: 10px 16px; }
+  input[type=number] { width: 64px; font: inherit; padding: 5px; border: 1px solid var(--line); border-radius: 6px; }
+  select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; width: 100%; }
+  .controls { border: 2px solid var(--accent); border-radius: 8px; padding: 16px; }
+  .controls p { margin: 0 0 10px; }
+  .watch { color: var(--muted); }
+  .progress { font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+  .hint { font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
+</style>
+</head>
+<body>
+<main>
+  <span class="tag">PROTOTYPE, throwaway</span>
+  <h1>Age gate: does the verification flow hold up?</h1>
+  <p class="lede">
+    Question: when someone lands on a blocked page and tries to unlock it, does the flow
+    (consent, camera, head-turn check, age estimate, parent PIN, timed unlock) let through
+    only the people it should, and does it fail safe in the odd cases?
+    You play the camera: tell it what it sees, frame by frame. The rules and numbers are copied
+    from <code>verify.js</code>, <code>liveness.js</code>, <code>config.js</code> and <code>config.json</code>.
+  </p>
+
+  <div class="grid">
+    <section>
+      <h2>What the flow knows</h2>
+      <div class="panel">
+        <dl id="state"></dl>
+        <div class="note" id="note"></div>
+      </div>
+    </section>
+    <section>
+      <h2>Controls</h2>
+      <div class="controls">
+        <label for="scenario"><b>Scenario</b></label>
+        <select id="scenario"></select>
+        <div id="panel"></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+// ---- Portable logic: pure, no DOM. Lift into verify.js / a flow module if the model holds. ----
+const RULES = {
+  SAMPLES_NEEDED: 7,      // verify.js
+  MAX_ATTEMPTS: 40,       // verify.js, per camera loop
+  BASELINE_FRAMES: 3,     // verify.js, straight frames before the turn test
+  FRONTAL_TOLERANCE: 0.12, TURN_DELTA: 0.15, // liveness.js
+  MIN_AGE: 23, UNLOCK_MINUTES: 10,           // config.json
+};
+// Yaw ratio the camera reports for each pose (liveness.js: ~0.5 straight, left pushes it up).
+const YAW = { straight: 0.5, left: 0.7, right: 0.3 };
+const isFrontal = (r) => Math.abs(r - 0.5) <= RULES.FRONTAL_TOLERANCE;
+const turned = (r, base, dir) => (dir === 'left' ? r - base : base - r) >= RULES.TURN_DELTA;
+const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+
+const initial = {
+  screen: 'blocked',   // blocked | consent | camera | result | pin | site | left | closed
+  page: 'A',           // which page of the blocked site is open
+  step: null,          // inside the camera: baseline | hold | turn | ages
+  attempts: 0, straightFrames: [], direction: null, ages: [],
+  outcome: null,       // why the last check ended
+  unlocks: {},         // page -> minute it stops being open (storage.session in the real thing)
+  clock: 0,            // minutes since start
+  checksStarted: 0, wrongPins: 0,
+  note: 'A blocked page is on screen.', tone: '',
+};
+
+const fail = (s, outcome, note) => ({ ...s, screen: 'result', step: null, outcome, note, tone: 'bad' });
+const unlockedNow = (s, page) => (s.unlocks[page] ?? -1) > s.clock;
+
+// Returns the same object when the action is not possible right now.
+function step(s, a) {
+  switch (a.type) {
+    case 'openCheck':
+      if (s.screen !== 'blocked') return s;
+      return { ...s, screen: 'consent', note: 'Consent dialog explains the camera check.', tone: '' };
+    case 'decline':
+      if (s.screen !== 'consent') return s;
+      return { ...s, screen: 'left', note: 'Declined. The tab goes blank; the page stays blocked.', tone: 'bad' };
+    case 'accept':
+      if (s.screen !== 'consent') return s;
+      return { ...s, screen: 'camera', step: 'baseline', attempts: 0, straightFrames: [], direction: null, ages: [],
+        outcome: null, checksStarted: s.checksStarted + 1, note: 'Camera on. "Look straight at the camera…"', tone: '' };
+    case 'denyCamera':
+      if (s.screen !== 'camera' || s.step !== 'baseline' || s.attempts > 0) return s;
+      return fail(s, 'camera-denied', 'Camera permission denied. The page stays blocked.');
+
+    case 'frame': { // what the camera sees: straight | left | right | none
+      if (s.screen !== 'camera' || s.step === 'ages') return s;
+      const r = a.pose === 'none' ? null : YAW[a.pose];
+      if (s.step === 'baseline') {
+        const attempts = s.attempts + 1;
+        const straightFrames = r !== null && isFrontal(r) ? [...s.straightFrames, r] : s.straightFrames;
+        if (straightFrames.length >= RULES.BASELINE_FRAMES)
+          return { ...s, attempts, straightFrames, step: 'hold', note: 'Baseline set. "Hold still…" (random 1–4 s wait)', tone: '' };
+        if (attempts >= RULES.MAX_ATTEMPTS) return fail({ ...s, attempts }, 'no-face', 'Never got 3 straight frames in 40 tries. No face found.');
+        return { ...s, attempts, straightFrames, note: r !== null && isFrontal(r) ? 'Straight frame counted.' : 'Frame not counted (no face or not straight).', tone: '' };
+      }
+      const base = median(s.straightFrames);
+      if (s.step === 'hold') {
+        if (r !== null && (turned(r, base, 'left') || turned(r, base, 'right')))
+          return fail(s, 'too-early', 'Head turned before the instruction. The page stays blocked.');
+        return { ...s, note: 'Still holding. Nothing changes until the instruction appears.', tone: '' };
+      }
+      if (s.step === 'turn') {
+        if (r !== null && turned(r, base, s.direction))
+          return { ...s, step: 'ages', attempts: 0, ages: [], note: 'Liveness passed. "Look back at the camera…" Age sampling starts.', tone: 'good' };
+        if (r !== null && turned(r, base, s.direction === 'left' ? 'right' : 'left'))
+          return fail(s, 'wrong-turn', 'Turned to the wrong side. The page stays blocked.');
+        return { ...s, note: 'No turn yet. The 3-second window is still open.', tone: '' };
+      }
+      return s;
+    }
+    case 'showInstruction':
+      if (s.step !== 'hold') return s;
+      return { ...s, step: 'turn', direction: a.direction, note: `"Now turn your head to the ${a.direction}." 3 seconds to do it.`, tone: '' };
+    case 'turnWindowEnds':
+      if (s.step !== 'turn') return s;
+      return fail(s, 'no-turn', 'Three seconds passed with no turn. The page stays blocked.');
+
+    case 'ageFrame': { // age = number, or null for "no face in this frame"
+      if (s.step !== 'ages') return s;
+      const attempts = s.attempts + 1;
+      const ages = a.age == null ? s.ages : [...s.ages, a.age];
+      const next = { ...s, attempts, ages };
+      if (ages.length >= RULES.SAMPLES_NEEDED) {
+        const m = median(ages);
+        if (m >= RULES.MIN_AGE)
+          return { ...next, screen: 'site', step: null, outcome: 'passed',
+            unlocks: { ...s.unlocks, [s.page]: s.clock + RULES.UNLOCK_MINUTES },
+            note: `Median ${m} ≥ ${RULES.MIN_AGE}. Verified: page ${s.page} opens for ${RULES.UNLOCK_MINUTES} min.`, tone: 'good' };
+        return fail(next, 'estimated', `Median ${m} < ${RULES.MIN_AGE}. Could not confirm an adult. A parent can use the PIN.`);
+      }
+      if (attempts >= RULES.MAX_ATTEMPTS)
+        return fail(next, 'no-face', `Only ${ages.length} of ${RULES.SAMPLES_NEEDED} samples in 40 tries. No face found.`);
+      return { ...next, note: a.age == null ? 'No face in this frame.' : `Sample ${ages.length}/${RULES.SAMPLES_NEEDED}: looks ${a.age}.`, tone: '' };
+    }
+    case 'back':
+      if (s.screen !== 'result') return s;
+      return { ...s, screen: 'blocked', outcome: null, note: 'Back on the blocked page. Nothing stops another try.', tone: '' };
+
+    case 'openPin':
+      if (s.screen !== 'blocked') return s;
+      return { ...s, screen: 'pin', note: 'Parent PIN dialog open.', tone: '' };
+    case 'cancelPin':
+      if (s.screen !== 'pin') return s;
+      return { ...s, screen: 'blocked', note: 'PIN dialog closed.', tone: '' };
+    case 'pin':
+      if (s.screen !== 'pin') return s;
+      if (!a.correct) return { ...s, wrongPins: s.wrongPins + 1, note: `Wrong PIN (${s.wrongPins + 1} so far). No limit on tries.`, tone: 'bad' };
+      return { ...s, screen: 'site', unlocks: { ...s.unlocks, [s.page]: s.clock + RULES.UNLOCK_MINUTES },
+        note: `PIN accepted. Page ${s.page} opens for ${RULES.UNLOCK_MINUTES} min.`, tone: 'good' };
+
+    case 'wait':
+      if (s.screen === 'camera' || s.screen === 'closed') return s;
+      return { ...s, clock: s.clock + a.minutes, note: `${a.minutes} min pass. Nothing is re-checked until a page is opened.`, tone: '' };
+    case 'visit': { // open a page of the blocked site (reload, link, new tab)
+      if (s.screen === 'camera') return s;
+      const open = unlockedNow(s, a.page);
+      return { ...s, screen: open ? 'site' : 'blocked', page: a.page,
+        note: open ? `Page ${a.page} still unlocked (until minute ${s.unlocks[a.page]}).`
+                   : `Page ${a.page} is blocked${s.unlocks[a.page] != null ? ' again: its unlock expired' : ''}.`,
+        tone: open ? 'good' : 'bad' };
+    }
+    case 'closeBrowser':
+      if (s.screen === 'camera') return s;
+      return { ...s, screen: 'closed', unlocks: {}, note: 'Browser closed. All unlocks are wiped.', tone: '' };
+  }
+  return s;
+}
+// ---- End of portable logic. Everything below is the throwaway page. ----
+
+const SCREEN = { blocked: 'Blocked page', consent: 'Consent dialog', camera: 'Camera check', result: 'Check failed',
+  pin: 'Parent PIN dialog', site: 'The page itself (unlocked)', left: 'Blank tab (left)', closed: 'Browser closed' };
+const STEP = { baseline: '1 · Look straight', hold: '2 · Hold still', turn: '3 · Turn head', ages: '4 · Age samples' };
+
+let state = initial, prev = initial;
+
+function rows(s) {
+  const unlocks = Object.entries(s.unlocks).map(([p, until]) =>
+    `${p}: ${until > s.clock ? `open until min ${until}` : 'expired'}`).join(' · ') || 'none';
+  return [
+    ['Clock', `minute ${s.clock}`],
+    ['On screen', SCREEN[s.screen] + (s.screen !== 'closed' ? ` · page ${s.page}` : '')],
+    ['Camera step', s.step ? STEP[s.step] : '-'],
+    ['Camera tries used', s.step ? `${s.attempts} / ${RULES.MAX_ATTEMPTS}` : '-'],
+    ['Straight frames', s.step === 'baseline' || s.step === 'hold' ? `${s.straightFrames.length} / ${RULES.BASELINE_FRAMES}` : '-'],
+    ['Asked to turn', s.direction && s.step === 'turn' ? s.direction : '-'],
+    ['Age samples', s.ages.length ? `${s.ages.join(', ')} → median ${median(s.ages)} (needs ${RULES.MIN_AGE})` : '-'],
+    ['Last result', s.outcome ?? '-'],
+    ['Unlocks', unlocks],
+    ['Checks started', s.checksStarted],
+    ['Wrong PINs', s.wrongPins],
+  ];
+}
+
+// Every action, in plain words. Only the ones possible right now are shown.
+const ACTIONS = [
+  ['Ask for the camera check', { type: 'openCheck' }], ['Parent PIN', { type: 'openPin' }],
+  ['Accept the camera', { type: 'accept' }], ['Decline', { type: 'decline' }], ['Deny camera permission', { type: 'denyCamera' }],
+  ['Camera: face straight', { type: 'frame', pose: 'straight' }], ['Camera: head turned left', { type: 'frame', pose: 'left' }],
+  ['Camera: head turned right', { type: 'frame', pose: 'right' }], ['Camera: no face', { type: 'frame', pose: 'none' }],
+  ['Instruction: turn left', { type: 'showInstruction', direction: 'left' }], ['Instruction: turn right', { type: 'showInstruction', direction: 'right' }],
+  ['3 s pass, no turn', { type: 'turnWindowEnds' }],
+  ['Camera: face that looks the age below', () => ({ type: 'ageFrame', age: Number(document.getElementById('age')?.value ?? 30) })],
+  ['Camera: no face', { type: 'ageFrame', age: null }],
+  ['Back', { type: 'back' }],
+  ['Right PIN', { type: 'pin', correct: true }], ['Wrong PIN', { type: 'pin', correct: false }], ['Cancel PIN', { type: 'cancelPin' }],
+  ['Wait 5 min', { type: 'wait', minutes: 5 }], ['Open page A', { type: 'visit', page: 'A' }],
+  ['Open page B (same site)', { type: 'visit', page: 'B' }], ['Close the browser', { type: 'closeBrowser' }],
+].map(([label, a]) => ({ label, make: typeof a === 'function' ? a : () => a }));
+
+// Shorthand for scenario steps.
+const S = (label, ...actions) => ({ label, actions });
+const straight3 = S('Camera: face straight ×3', ...Array(3).fill({ type: 'frame', pose: 'straight' }));
+const start = [S('Ask for the camera check', { type: 'openCheck' }), S('Accept the camera', { type: 'accept' }), straight3];
+const ages = (...xs) => S(`Camera: faces that look ${xs.join(', ')}`, ...xs.map((age) => ({ type: 'ageFrame', age })));
+const live = [...start, S('Instruction: turn left', { type: 'showInstruction', direction: 'left' }), S('Camera: head turned left', { type: 'frame', pose: 'left' })];
+
+const SCENARIOS = [
+  { name: 'Free play', text: 'Press any action, in any order. Only what is possible right now is shown.' },
+  { name: 'Adult, happy path', text: 'A 30-year-old follows every instruction.',
+    watch: 'Page A unlocks for 10 minutes. After the wait it is blocked again.',
+    steps: [...live, ages(30, 31, 29, 30, 32, 30, 31), S('Wait 5 min', { type: 'wait', minutes: 5 }), S('Wait 5 min', { type: 'wait', minutes: 5 }), S('Open page A', { type: 'visit', page: 'A' })] },
+  { name: 'Right on the line', text: 'An adult whose estimates hover around 23.',
+    watch: 'Median exactly 23 passes (≥). One frame lower would fail. Is a 5-year margin over 18 enough given the model misses by several years?',
+    steps: [...live, ages(21, 22, 24, 25, 23, 19, 26)] },
+  { name: 'Adult helps a teen', text: 'A teen does the head turn; an adult leans in for 4 of the 7 age frames.',
+    watch: 'Median is 40: it passes. The median only needs a majority of frames to look adult, and nothing checks it is the same face throughout.',
+    steps: [...live, ages(15, 16, 40, 41, 42, 17, 43)] },
+  { name: 'Retry until lucky', text: 'A 17-year-old fails, presses Back and tries again. The second run the model guesses older.',
+    watch: '"Checks started" climbs with no cap and no cooldown. Each retry is a fresh roll of the estimate.',
+    steps: [...live, ages(18, 19, 17, 20, 18, 19, 21), S('Back', { type: 'back' }), ...live, ages(22, 24, 23, 25, 23, 24, 22)] },
+  { name: 'Moves too early', text: 'Someone plays a video that already turns its head.',
+    watch: 'A turn during "Hold still" fails before the instruction even appears.',
+    steps: [...start, S('Camera: head turned left', { type: 'frame', pose: 'left' })] },
+  { name: 'Wrong side', text: 'Asked to turn right, the person turns left.',
+    watch: 'Fails as wrong-turn.',
+    steps: [...start, S('Instruction: turn right', { type: 'showInstruction', direction: 'right' }), S('Camera: head turned left', { type: 'frame', pose: 'left' })] },
+  { name: 'Face keeps dropping out', text: 'Bad light: most age frames find no face.',
+    watch: 'Only 6 samples in 40 tries → no-face, even though every sample looked 35.',
+    steps: [...live, S('Camera: 34 frames with no face, 6 that look 35',
+      ...Array(34).fill({ type: 'ageFrame', age: null }), ...Array(6).fill({ type: 'ageFrame', age: 35 }))] },
+  { name: 'PIN, then another page', text: 'A child guesses at the PIN, then a parent unlocks page A.',
+    watch: 'Wrong PINs have no limit. The unlock covers page A only: page B on the same site is blocked. Closing the browser wipes it all.',
+    steps: [S('Parent PIN', { type: 'openPin' }), ...Array(3).fill(S('Wrong PIN', { type: 'pin', correct: false })),
+      S('Right PIN', { type: 'pin', correct: true }), S('Open page B (same site)', { type: 'visit', page: 'B' }),
+      S('Open page A', { type: 'visit', page: 'A' }), S('Close the browser', { type: 'closeBrowser' }), S('Open page A', { type: 'visit', page: 'A' })] },
+  { name: 'Declines', text: 'The person does not want the camera on.',
+    watch: 'The tab goes blank. No camera, no unlock.',
+    steps: [S('Ask for the camera check', { type: 'openCheck' }), S('Decline', { type: 'decline' })] },
+];
+
+let scenario = SCENARIOS[0], at = 0;
+const select = document.getElementById('scenario');
+const panel = document.getElementById('panel');
+SCENARIOS.forEach((sc, i) => select.add(new Option(sc.name, i)));
+select.onchange = () => { scenario = SCENARIOS[select.value]; at = 0; prev = state = initial; render(); };
+
+function apply(actions) { prev = state; for (const a of actions) state = step(state, a); render(); }
+
+function button(label, onclick, cls = '') {
+  const b = document.createElement('button');
+  b.textContent = label; b.className = cls; b.onclick = onclick;
+  return b;
+}
+
+function render() {
+  const now = rows(state), before = rows(prev);
+  document.getElementById('state').innerHTML = now.map(([k, v], i) =>
+    `<dt>${k}</dt><dd class="${String(v) !== String(before[i][1]) ? 'changed' : ''}">${v}</dd>`).join('');
+  const note = document.getElementById('note');
+  note.textContent = state.note;
+  note.className = `note ${state.tone}`;
+
+  panel.replaceChildren();
+  const p = (html, cls = '') => { const e = document.createElement('p'); e.className = cls; e.innerHTML = html; panel.append(e); };
+  p(scenario.text);
+  if (scenario.watch) p(`<b>Watch for:</b> ${scenario.watch}`, 'watch');
+
+  if (scenario.steps) {
+    const done = at >= scenario.steps.length;
+    p(done ? `Done: ${scenario.steps.length} of ${scenario.steps.length} steps.` : `Step ${at + 1} of ${scenario.steps.length}`, 'progress');
+    if (!done) panel.append(button(`Next: ${scenario.steps[at].label}`, () => { at++; apply(scenario.steps[at - 1].actions); }, 'primary'));
+    panel.append(button('Restart', () => { at = 0; prev = state = initial; render(); }));
+    return;
+  }
+  p('What can happen now:', 'hint');
+  const age = document.getElementById('age')?.value ?? 30;
+  for (const act of ACTIONS) {
+    if (step(state, act.make()) === state) continue;
+    panel.append(button(act.label, () => apply([act.make()])));
+    if (act.label.includes('age below')) {
+      const i = Object.assign(document.createElement('input'), { type: 'number', id: 'age', value: age, min: 1, max: 99 });
+      i.setAttribute('aria-label', 'Estimated age');
+      panel.append(i, document.createElement('br'));
+    }
+  }
+  panel.append(document.createElement('br'), button('Start over', () => { prev = state = initial; render(); }));
+}
+
+render();
+</script>
+</body>
+</html>

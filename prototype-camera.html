@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PROTOTYPE · Age check with the camera</title>
+  <!-- PROTOTYPE, throwaway: the real verify flow outside the extension, with its numbers on screen.
+       Run from this folder: python3 -m http.server 8000, then open http://localhost:8000/prototype-camera.html -->
+  <link rel="stylesheet" href="style.css">
+  <style>
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; font-size: .875rem; margin: 1rem 0 0; }
+    dt { opacity: .7; }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="small"><strong>PROTOTYPE.</strong> Same steps and numbers as the extension's age check. Nothing is recorded or sent.</p>
+    <h1>Age check</h1>
+    <video id="video" autoplay muted playsinline aria-label="Live camera preview"></video>
+    <p class="status" id="status" role="status">Press Start.</p>
+    <dl id="state"></dl>
+    <div class="actions">
+      <button class="primary" id="start">Start</button>
+    </div>
+  </main>
+  <script type="module">
+    import * as faceapi from './vendor/face-api.esm.js';
+    import { yawRatio, isFrontal, turned, randomDirection, randomDelayMs } from './liveness.js';
+
+    // Copied from verify.js; config.json read directly because chrome.* is not here.
+    const SAMPLES_NEEDED = 7;
+    const MAX_ATTEMPTS = 40;
+    const TURN_WINDOW_MS = 3000;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+    const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.6 });
+    const FAIL = {
+      'no-face': 'No face found. The page stays blocked.',
+      'too-early': 'You moved before the instruction. The page stays blocked.',
+      'wrong-turn': 'You turned to the wrong side. The page stays blocked.',
+      'no-turn': 'No head turn seen. The page stays blocked.',
+      estimated: 'Could not confirm you are an adult. The page stays blocked.',
+    };
+
+    const video = document.getElementById('video');
+    const startBtn = document.getElementById('start');
+    const say = (t) => { document.getElementById('status').textContent = t; };
+
+    // Everything the check knows, shown live.
+    let s;
+    const reset = () => { s = { step: '-', yaw: '-', baseline: '-', direction: '-', ages: [], tries: 0, liveness: '-', result: '-' }; show(); };
+    function show() {
+      const rows = {
+        Step: s.step, 'Head position (0.5 = straight)': s.yaw, 'Baseline': s.baseline, 'Asked to turn': s.direction,
+        'Camera tries': `${s.tries} / ${MAX_ATTEMPTS}`, 'Liveness': s.liveness,
+        'Age samples': s.ages.length ? `${s.ages.map(Math.round).join(', ')} (${s.ages.length}/${SAMPLES_NEEDED})` : '-',
+        'Median / needed': s.ages.length ? `${Math.round(median(s.ages))} / ${s.minAge}` : '-',
+        Result: s.result,
+      };
+      document.getElementById('state').innerHTML = Object.entries(rows).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+    }
+
+    async function yaw() {
+      const face = await faceapi.detectSingleFace(video, opts).withFaceLandmarks(true);
+      const r = face ? yawRatio(face.landmarks.positions) : null;
+      s.yaw = r === null ? 'no face' : r.toFixed(2); show();
+      return r;
+    }
+
+    async function checkLiveness() {
+      s.step = '1 · Look straight'; say('Look straight at the camera…');
+      const base = [];
+      for (s.tries = 0; s.tries < MAX_ATTEMPTS && base.length < 3; s.tries++) {
+        const r = await yaw();
+        if (r !== null && isFrontal(r)) base.push(r);
+        await wait(150);
+      }
+      if (base.length < 3) return 'no-face';
+      const baseline = median(base);
+      const direction = randomDirection();
+      s.baseline = baseline.toFixed(2);
+
+      s.step = '2 · Hold still'; say('Hold still…'); show();
+      const promptAt = Date.now() + randomDelayMs();
+      while (Date.now() < promptAt) {
+        const r = await yaw();
+        if (r !== null && (turned(r, baseline, 'left') || turned(r, baseline, 'right'))) return 'too-early';
+        await wait(100);
+      }
+
+      s.step = '3 · Turn head'; s.direction = direction; say(`Now turn your head to the ${direction}.`); show();
+      const other = direction === 'left' ? 'right' : 'left';
+      const deadline = Date.now() + TURN_WINDOW_MS;
+      while (Date.now() < deadline) {
+        const r = await yaw();
+        if (r !== null && turned(r, baseline, direction)) return 'ok';
+        if (r !== null && turned(r, baseline, other)) return 'wrong-turn';
+        await wait(100);
+      }
+      return 'no-turn';
+    }
+
+    async function estimateAges() {
+      s.step = '4 · Age samples'; say('Look back at the camera…');
+      for (s.tries = 0; s.tries < MAX_ATTEMPTS && s.ages.length < SAMPLES_NEEDED; s.tries++) {
+        const face = await faceapi.detectSingleFace(video, opts).withAgeAndGender();
+        if (face) s.ages.push(face.age);
+        say(face ? `Checking… ${s.ages.length}/${SAMPLES_NEEDED}` : 'Looking for a face…');
+        show();
+        await wait(200);
+      }
+    }
+
+    let modelsReady;
+    async function run() {
+      startBtn.hidden = true;
+      reset();
+      let stream;
+      try {
+        const { minEstimatedAge } = await (await fetch('config.json')).json();
+        s.minAge = minEstimatedAge;
+        say('Loading models…');
+        modelsReady ??= Promise.all([
+          faceapi.nets.tinyFaceDetector.loadFromUri('models'),
+          faceapi.nets.ageGenderNet.loadFromUri('models'),
+          faceapi.nets.faceLandmark68TinyNet.loadFromUri('models'),
+        ]);
+        await modelsReady;
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+        video.srcObject = stream;
+        await video.play();
+
+        s.liveness = await checkLiveness(); show();
+        if (s.liveness !== 'ok') { s.result = 'blocked'; say(FAIL[s.liveness]); return; }
+
+        await estimateAges();
+        const pass = s.ages.length >= SAMPLES_NEEDED && median(s.ages) >= minEstimatedAge;
+        s.result = pass ? 'unlocked (10 min in the extension)' : 'blocked';
+        say(pass ? 'Verified. The page would open now.' : FAIL[s.ages.length < SAMPLES_NEEDED ? 'no-face' : 'estimated']);
+      } catch (err) {
+        console.error(err);
+        s.result = 'blocked';
+        say(err.name === 'NotAllowedError' ? 'Camera permission was denied. The page stays blocked.' : `The check failed: ${err.message}`);
+      } finally {
+        show();
+        stream?.getTracks().forEach((t) => t.stop());
+        video.srcObject = null;
+        startBtn.textContent = 'Try again';
+        startBtn.hidden = false;
+      }
+    }
+
+    startBtn.onclick = run;
+    reset();
+  </script>
+</body>
+</html>
