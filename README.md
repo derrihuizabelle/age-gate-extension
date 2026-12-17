@@ -17,10 +17,10 @@ Default PIN: `1234`.
 | Key | Meaning |
 |---|---|
 | `pinSha256` | SHA-256 of the PIN (`printf '1234' \| shasum -a 256`) |
-| `blockedWords` | whole words matched in the URL, case and accents ignored; also catches leetspeak (`b3t`, `p0rn`) and digits glued on (`bet365`) |
+| `blockedWords` | whole words matched in the URL, case and accents ignored; plurals need their own entry; also catches leetspeak (`b3t`, `p0rn`) and digits glued on (`bet365`) |
 | `blockedSites` | domains blocked with all their subdomains (`betano.com` also blocks `www.betano.com`); lowercase, no `www.` |
 | `minEstimatedAge` | median estimated age needed to unlock (23 = margin over 18) |
-| `unlockMinutes` | how long an unlocked URL stays open; cleared when the browser closes |
+| `unlockMinutes` | how long an unlock lasts; it covers the whole domain for a `blockedSites` entry, or the matched words on that host for `blockedWords`; cleared when the browser closes |
 
 ## Liveness check
 

@@ -1,12 +1,10 @@
 const normalize = (s) =>
   s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
+// Not decodeURIComponent: it throws on one stray "%", which would leave the whole URL undecoded.
 function decode(url) {
-  try {
-    return decodeURIComponent(url.replace(/\+/g, ' '));
-  } catch {
-    return url;
-  }
+  return url.replace(/\+/g, ' ').replace(/(?:%[0-9a-f]{2})+/gi, (run) =>
+    new TextDecoder().decode(Uint8Array.from(run.slice(1).split('%'), (hex) => parseInt(hex, 16))));
 }
 
 const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's' };
@@ -25,9 +23,20 @@ export function findBlockedWord(url, words) {
 }
 
 // Host equal to a listed site or one of its subdomains: "betano.com" blocks
-// "www.betano.com" but not "notbetano.com".
+// "www.betano.com" and "betano.com." (same host, fully qualified) but not "notbetano.com".
 export function findBlockedSite(url, sites) {
   let host;
-  try { host = new URL(url).hostname.toLowerCase(); } catch { return null; }
+  try { host = new URL(url).hostname.toLowerCase().replace(/\.$/, ''); } catch { return null; }
   return sites.find((s) => host === s || host.endsWith(`.${s}`)) ?? null;
+}
+
+// What an unlock of this URL covers; empty when nothing blocks it. A listed site is
+// unlocked as a whole. Otherwise each matched word is unlocked on that host only
+// ("www." ignored), so unlocking "bet" does not also open "bet porn".
+export function blockScopes(url, { blockedWords, blockedSites }) {
+  const site = findBlockedSite(url, blockedSites);
+  if (site) return [site];
+  return blockedWords
+    .filter((w) => findBlockedWord(url, [w]))
+    .map((w) => `${new URL(url).host.replace(/^www\./, '')} ${w}`);
 }

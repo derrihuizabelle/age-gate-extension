@@ -2,7 +2,8 @@
 
 Run: python test/e2e.py  (needs Playwright with its Chromium installed)
 """
-import sys, tempfile
+import sys, tempfile, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -13,10 +14,36 @@ def check(name, ok, detail=""):
     results.append(ok)
     print(("PASS " if ok else "FAIL ") + name + (f"  ({detail})" if detail else ""))
 
+class Redirect(BaseHTTPRequestHandler):
+    """/go -> /bet, /fine -> /ok, betano.com -> www.betano.com; /bet/spa rewrites its own URL."""
+    def do_GET(self):
+        to = {"/go": "/bet", "/fine": "/ok"}.get(self.path)
+        host = self.headers["Host"]
+        if host.startswith("betano.com"):
+            to = f"http://www.{host}/"
+        body = b"<script>setTimeout(() => history.replaceState(0, '', '/bet/spa?sid=1'), 500)</script>" if self.path == "/bet/spa" else b""
+        self.send_response(302 if to else 200)
+        if to:
+            self.send_header("Location", to)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+# Threading: Chrome opens spare connections that would hang a single-threaded server.
+server = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+server.handle_error = lambda *args: None  # blocked navigations drop their connection
+threading.Thread(target=server.serve_forever, daemon=True).start()
+local = f"http://127.0.0.1:{server.server_port}"
+
 with sync_playwright() as p:
     ctx = p.chromium.launch_persistent_context(
         tempfile.mkdtemp(), channel="chromium", headless=True,
         args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}",
+              "--host-resolver-rules=MAP betano.com 127.0.0.1, MAP www.betano.com 127.0.0.1",
               "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
     )
     sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
@@ -47,6 +74,11 @@ with sync_playwright() as p:
         u = visit(url)
         check(name + " is not blocked", not u.startswith("chrome-extension://"), u[:80])
 
+    u = visit(local + "/go")
+    check("redirect to a blocked URL is blocked", u.startswith(f"chrome-extension://{ext_id}/blocked.html"), u[:80])
+    u = visit(local + "/fine")
+    check("redirect to an allowed URL is not blocked", u == local + "/ok", u[:80])
+
     # Wrong then right PIN
     visit("https://example.com/bet")
     page.click("#pin-open"); page.fill("#pin-input", "0000"); page.keyboard.press("Enter")
@@ -57,6 +89,26 @@ with sync_playwright() as p:
     check("right PIN opens page", page.url.startswith("https://example.com/bet"), page.url)
     u = visit("https://example.com/bet")
     check("unlock persists", u.startswith("https://example.com/bet"), u)
+
+    # What one unlock covers
+    def unlock(url):
+        visit(url)
+        page.click("#pin-open"); page.fill("#pin-input", "1234"); page.keyboard.press("Enter")
+        page.wait_for_timeout(2000)
+        return page.url
+
+    blocked = f"chrome-extension://{ext_id}/blocked.html"
+    port = server.server_port
+    u = unlock(f"http://betano.com:{port}/")
+    check("site unlock survives redirect to www", u == f"http://www.betano.com:{port}/", u[:80])
+    u = unlock(local + "/bet/spa")
+    check("word unlock survives URL rewrite", u == local + "/bet/spa?sid=1", u[:80])
+    u = visit(local + "/bet/other")
+    check("word unlock covers other pages on the host", u == local + "/bet/other", u[:80])
+    u = visit(local + "/bet?q=porn")
+    check("word unlock does not cover another word", u.startswith(blocked), u[:80])
+    u = visit(f"http://localhost:{port}/bet")
+    check("word unlock does not cover another host", u.startswith(blocked), u[:80])
 
     # Camera flow with a fake camera (no face): must stay blocked
     visit("https://example.com/aposta")

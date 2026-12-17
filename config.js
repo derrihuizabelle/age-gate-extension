@@ -1,3 +1,5 @@
+import { blockScopes } from './matcher.js';
+
 // shortcut: reads the bundled config.json; swap for the parent admin's API when it exists.
 export async function loadConfig() {
   const res = await fetch(chrome.runtime.getURL('config.json'));
@@ -9,14 +11,17 @@ export async function sha256(text) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Unlocks live in storage.session: cleared when the browser closes.
+// Unlocks live in storage.session, keyed by scope: cleared when the browser closes.
 export async function allowUrl(url, minutes) {
+  const scopes = blockScopes(url, await loadConfig());
   const { allowed = {} } = await chrome.storage.session.get('allowed');
-  allowed[url] = Date.now() + minutes * 60_000;
+  for (const scope of scopes) allowed[scope] = Date.now() + minutes * 60_000;
   await chrome.storage.session.set({ allowed });
 }
 
+// True when nothing blocks the URL or everything that does is unlocked.
 export async function isAllowed(url) {
+  const scopes = blockScopes(url, await loadConfig());
   const { allowed = {} } = await chrome.storage.session.get('allowed');
-  return (allowed[url] ?? 0) > Date.now();
+  return scopes.every((scope) => (allowed[scope] ?? 0) > Date.now());
 }
