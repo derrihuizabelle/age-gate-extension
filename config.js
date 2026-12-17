@@ -20,8 +20,14 @@ export async function allowUrl(url, minutes) {
 }
 
 // True when nothing blocks the URL or everything that does is unlocked.
+// Any error counts as not allowed, so a failure blocks the page instead of opening it.
 export async function isAllowed(url) {
-  const scopes = blockScopes(url, await loadConfig());
-  const { allowed = {} } = await chrome.storage.session.get('allowed');
-  return scopes.every((scope) => (allowed[scope] ?? 0) > Date.now());
+  try {
+    const scopes = blockScopes(url, await loadConfig());
+    const { allowed = {} } = await chrome.storage.session.get('allowed');
+    return scopes.every((scope) => (allowed[scope] ?? 0) > Date.now());
+  } catch (err) {
+    console.error('[age-gate] check failed, blocking', err);
+    return false;
+  }
 }

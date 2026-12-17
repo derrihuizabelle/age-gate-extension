@@ -8,6 +8,14 @@ const pin = $('pin');
 // Back would land on the blocked URL again, so leave to a blank tab instead.
 const leave = () => location.replace('about:blank');
 
+// Without settings every page is blocked, and neither the PIN nor the camera can unlock it.
+loadConfig().catch((err) => {
+  console.error('[age-gate] settings unreadable', err);
+  document.title = $('title').textContent = 'Age Gate is not working';
+  $('reason').textContent = 'The settings could not be read, so all pages are blocked. Ask a parent to reload or reinstall the extension.';
+  $('check').hidden = $('pin-open').hidden = true;
+});
+
 $('check').onclick = () => consent.showModal();
 $('decline').onclick = () => { consent.close(); leave(); };
 $('accept').onclick = () => location.replace(`verify.html?u=${encodeURIComponent(target)}`);

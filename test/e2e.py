@@ -2,7 +2,7 @@
 
 Run: python test/e2e.py  (needs Playwright with its Chromium installed)
 """
-import sys, tempfile, threading
+import shutil, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -117,6 +117,25 @@ with sync_playwright() as p:
     status = page.text_content("#status")
     check("camera without face stays blocked", "stays blocked" in status, status)
 
+    ctx.close()
+
+    # Unreadable settings: everything is blocked, with an error page instead of the usual one
+    broken = Path(tempfile.mkdtemp()) / "ext"
+    shutil.copytree(EXT, broken, ignore=shutil.ignore_patterns(".git"))
+    (broken / "config.json").write_text("{ broken")
+    ctx = p.chromium.launch_persistent_context(
+        tempfile.mkdtemp(), channel="chromium", headless=True,
+        args=[f"--disable-extensions-except={broken}", f"--load-extension={broken}"],
+    )
+    if not ctx.service_workers:
+        ctx.wait_for_event("serviceworker")
+    page = ctx.new_page()
+    page.wait_for_timeout(1000)  # let the worker register its listeners
+    u = visit(local + "/ok")
+    check("broken settings block every page", "/blocked.html" in u, u[:80])
+    title = page.text_content("h1")
+    check("broken settings show the error page", title == "Age Gate is not working", title)
+    check("error page offers only Go back", page.locator("button:visible").all_text_contents() == ["Go back"])
     ctx.close()
 
 print(f"{sum(results)}/{len(results)} passed")

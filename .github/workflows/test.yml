@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node test/matcher.test.mjs && node test/liveness.test.mjs
+      - run: node test/matcher.test.mjs && node test/liveness.test.mjs && node test/config.test.mjs
 
   e2e:
     runs-on: ubuntu-latest

@@ -12,7 +12,7 @@ Default PIN: `1234`.
 
 ## Config
 
-`config.json` stands in for the future parent admin. `config.js` → `loadConfig()` is the only place that reads it.
+`config.json` stands in for the future parent admin. `config.js` → `loadConfig()` is the only place that reads it. If it cannot be read, every page is blocked and the block page says so.
 
 | Key | Meaning |
 |---|---|
@@ -42,7 +42,7 @@ Before the age estimate, the person looks straight at the camera. After a random
 ## Test
 
 ```sh
-node test/matcher.test.mjs && node test/liveness.test.mjs
+node test/matcher.test.mjs && node test/liveness.test.mjs && node test/config.test.mjs
 ```
 
 End to end, in a real Chromium with a fake camera (blocking, PIN, camera without a face):
