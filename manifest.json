@@ -3,7 +3,7 @@
   "name": "Age Gate (prototype)",
   "version": "0.1.0",
   "description": "Blocks pages that match a word list and unlocks them with an on-device, consent-based age check or a parent PIN.",
-  "permissions": ["webNavigation", "storage"],
+  "permissions": ["webNavigation", "storage", "declarativeNetRequest"],
   "background": { "service_worker": "background.js", "type": "module" },
   "content_security_policy": {
     "extension_pages": "default-src 'self'; script-src 'self'; object-src 'self'; connect-src 'self'"

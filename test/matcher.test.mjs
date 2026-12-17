@@ -21,6 +21,13 @@ assert.equal(findBlockedWord('https://www.google.com/search?q=p0rn', words), 'po
 assert.equal(findBlockedWord('https://www.google.com/search?q=%40posta', words), 'aposta');
 assert.equal(findBlockedWord('https://www.google.com/search?q=beta+mp3', words), null);
 assert.equal(findBlockedWord('https://www.google.com/search?q=between+2024', words), null);
+// Disguises: lookalike letters, invisible characters, full-width forms
+for (const q of ['p\u043ern', 'b\u200Bet', 'b\u00ADet', '\uFF42\uFF45\uFF54', '\u0430p\u043Est\u0430', 'p\u00F8rn', '\u03B2et']) {
+  assert.ok(findBlockedWord(`https://www.google.com/search?q=${encodeURIComponent(q)}`, words), q);
+}
+assert.equal(findBlockedWord(`https://example.com/?q=${encodeURIComponent('привет как дела')}`, words), null);
+assert.equal(findBlockedWord('https://example.com/?q=a%0Abet', words), 'bet'); // a line break still separates words
+assert.equal(findBlockedWord('https://example.com/page#bet', words), 'bet');
 // Sites
 const sites = ['betano.com'];
 assert.equal(findBlockedSite('https://betano.com/', sites), 'betano.com');

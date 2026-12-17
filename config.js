@@ -12,11 +12,26 @@ export async function sha256(text) {
 }
 
 // Unlocks live in storage.session, keyed by scope: cleared when the browser closes.
+// Pages on an unlocked host may also load their frames (see syncFrameRules).
+async function saveUnlocks(allowed) {
+  await chrome.storage.session.set({ allowed });
+  const hosts = new Set(Object.keys(allowed).map((scope) => new URL(`http://${scope.split(' ')[0]}`).hostname));
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: [1],
+    addRules: hosts.size ? [{
+      id: 1,
+      priority: 2,
+      action: { type: 'allowAllRequests' },
+      condition: { requestDomains: [...hosts], resourceTypes: ['main_frame'] },
+    }] : [],
+  });
+}
+
 export async function allowUrl(url, minutes) {
   const scopes = blockScopes(url, await loadConfig());
   const { allowed = {} } = await chrome.storage.session.get('allowed');
   for (const scope of scopes) allowed[scope] = Date.now() + minutes * 60_000;
-  await chrome.storage.session.set({ allowed });
+  await saveUnlocks(allowed);
 }
 
 // True when nothing blocks the URL or everything that does is unlocked.
@@ -25,27 +40,31 @@ export async function isAllowed(url) {
   try {
     const scopes = blockScopes(url, await loadConfig());
     const { allowed = {} } = await chrome.storage.session.get('allowed');
-    return scopes.every((scope) => (allowed[scope] ?? 0) > Date.now());
+    const current = Object.fromEntries(Object.entries(allowed).filter(([, until]) => until > Date.now()));
+    if (Object.keys(current).length < Object.keys(allowed).length) await saveUnlocks(current);
+    return scopes.every((scope) => scope in current);
   } catch (err) {
     console.error('[age-gate] check failed, blocking', err);
     return false;
   }
 }
 
-const MAX_WRONG_PINS = 5;
-const PIN_LOCK_MS = 5 * 60_000;
+// Runs `attempt` unless `kind` is locked; `max` failures in a row lock it. Counts live in
+// storage.local, so closing the browser does not reset them. The lock makes attempts run
+// one at a time, so parallel ones (several tabs) all count.
+const limited = (kind, max, lockMs, attempt) => navigator.locks.request(kind, async () => {
+  const { [kind]: state = { failures: 0, lockedUntil: 0 } } = await chrome.storage.local.get(kind);
+  if (state.lockedUntil > Date.now()) return { ok: false, refused: true, lockedUntil: state.lockedUntil };
+  const ok = await attempt();
+  const failures = ok ? 0 : state.failures + 1;
+  const lockedUntil = failures >= max ? Date.now() + lockMs : 0;
+  await chrome.storage.local.set({ [kind]: { failures: lockedUntil ? 0 : failures, lockedUntil } });
+  return { ok, refused: false, lockedUntil };
+});
 
-// Wrong tries live in storage.local, so closing the browser does not reset them. The
-// lock makes tries run one at a time, so parallel ones (several tabs) all count.
-export function checkPin(pin) {
-  return navigator.locks.request('pin', async () => {
-    const { pinSha256 } = await loadConfig();
-    const { wrongPins = 0, pinLockedUntil = 0 } = await chrome.storage.local.get(['wrongPins', 'pinLockedUntil']);
-    if (pinLockedUntil > Date.now()) return { ok: false, lockedUntil: pinLockedUntil };
-    const ok = (await sha256(pin)) === pinSha256;
-    const wrong = ok ? 0 : wrongPins + 1;
-    const lockedUntil = wrong >= MAX_WRONG_PINS ? Date.now() + PIN_LOCK_MS : 0;
-    await chrome.storage.local.set({ wrongPins: lockedUntil ? 0 : wrong, pinLockedUntil: lockedUntil });
-    return { ok, lockedUntil };
-  });
-}
+export const checkPin = (pin) => limited('pinTries', 5, 5 * 60_000, async () =>
+  (await sha256(pin)) === (await loadConfig()).pinSha256);
+
+// Counted as a failure up front, so closing the tab halfway does not give a free try.
+export const startCameraCheck = () => limited('cameraTries', 3, 60 * 60_000, async () => false);
+export const passCameraCheck = () => chrome.storage.local.remove('cameraTries');

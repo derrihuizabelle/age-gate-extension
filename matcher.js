@@ -1,5 +1,9 @@
-const normalize = (s) =>
-  s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+// Cyrillic, Greek and other letters that look like a Latin one ("pоrn" with a Cyrillic "о").
+const LOOKALIKES = Object.fromEntries([...'аaеeоoрpсcхxуyіiѕsјjһhԁdӏlαaοoρpεeιiτtχxβbνvıiøołl'.matchAll(/(.)(.)/gu)].map(([, from, to]) => [from, to]));
+
+// Plain lowercase Latin: no accents, full-width forms, invisible characters or lookalikes.
+export const normalize = (s) =>
+  s.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^\x00-\x7f]/gu, (c) => LOOKALIKES[c] ?? c);
 
 // Not decodeURIComponent: it throws on one stray "%", which would leave the whole URL undecoded.
 function decode(url) {

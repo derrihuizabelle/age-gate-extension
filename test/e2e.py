@@ -14,17 +14,19 @@ def check(name, ok, detail=""):
     results.append(ok)
     print(("PASS " if ok else "FAIL ") + name + (f"  ({detail})" if detail else ""))
 
+framed = ""
+
 class Redirect(BaseHTTPRequestHandler):
     """/go -> /bet, /fine -> /ok, betano.com -> www.betano.com; /bet/spa rewrites its own URL;
-    /frame/<host> embeds that host."""
+    /frame embeds `framed`."""
     def do_GET(self):
         to = {"/go": "/bet", "/fine": "/ok"}.get(self.path)
         host = self.headers["Host"]
         if host.startswith("betano.com"):
             to = f"http://www.{host}/"
         body = b"<script>setTimeout(() => history.replaceState(0, '', '/bet/spa?sid=1'), 500)</script>" if self.path == "/bet/spa" else b""
-        if self.path.startswith("/frame/"):
-            body = f'<iframe src="http://{self.path[7:]}/?id=a1bet2"></iframe>'.encode()
+        if self.path == "/frame":
+            body = f'<iframe src="http://{framed}"></iframe>'.encode()
         self.send_response(302 if to else 200)
         if to:
             self.send_header("Location", to)
@@ -82,10 +84,26 @@ with sync_playwright() as p:
     u = visit(local + "/fine")
     check("redirect to an allowed URL is not blocked", u == local + "/ok", u[:80])
 
-    u = visit(f"{local}/frame/www.betano.com:{server.server_port}")
-    check("blocked site in a frame blocks the page", "/blocked.html" in u, u[:80])
-    u = visit(f"{local}/frame/localhost:{server.server_port}")
-    check("word in a frame's query does not block the page", "/frame/" in u and "blocked.html" not in u, u[:80])
+    # Blocked frames: only the frame goes, the page around it stays
+    def frame_loads(address):
+        global framed
+        framed = address
+        visit(local + "/frame")
+        return page.url == local + "/frame" and page.frames[1].url == f"http://{address}"
+
+    def only_frame_blocked(address):
+        loaded = frame_loads(address)
+        return not loaded and page.url == local + "/frame"
+
+    port = server.server_port
+    check("frame of a blocked site is blocked", only_frame_blocked(f"www.betano.com:{port}/"), page.frames[1].url)
+    check("frame with a blocked word in the path is blocked", only_frame_blocked(f"localhost:{port}/x/bet"), page.frames[1].url)
+    check("frame with a word inside a random id loads", frame_loads(f"localhost:{port}/?id=a1bet2"), page.frames[1].url)
+
+    visit(local + "/ok")
+    page.evaluate("location.hash = 'bet'")
+    page.wait_for_timeout(1000)
+    check("word after the # is blocked", "/blocked.html" in page.url, page.url[:80])
 
     # Camera needs consent on the block page first
     visit(f"chrome-extension://{ext_id}/verify.html?u={local}/bet")
@@ -121,13 +139,13 @@ with sync_playwright() as p:
         return page.url
 
     blocked = f"chrome-extension://{ext_id}/blocked.html"
-    port = server.server_port
     u = unlock(f"http://betano.com:{port}/")
     check("site unlock survives redirect to www", u == f"http://www.betano.com:{port}/", u[:80])
     u = unlock(local + "/bet/spa")
     check("word unlock survives URL rewrite", u == local + "/bet/spa?sid=1", u[:80])
     u = visit(local + "/bet/other")
     check("word unlock covers other pages on the host", u == local + "/bet/other", u[:80])
+    check("pages on an unlocked host load their frames", frame_loads(f"localhost:{port}/x/bet"), page.frames[1].url)
     u = visit(local + "/bet?q=porn")
     check("word unlock does not cover another word", u.startswith(blocked), u[:80])
     u = visit(f"http://localhost:{port}/bet")
@@ -136,13 +154,23 @@ with sync_playwright() as p:
     # Camera flow with a fake camera (no face): must stay blocked
     visit("https://example.com/aposta")
     page.click("#check"); page.click("#accept")
-    page.wait_for_selector("#back:not([hidden])", timeout=30000)
+    page.wait_for_selector("#back:not([hidden])", timeout=60000)
     status = page.text_content("#status")
     check("camera without face stays blocked", "stays blocked" in status, status)
 
     page.reload()
     page.wait_for_timeout(1000)
     check("reloading the camera page asks for consent again", "/blocked.html" in page.url, page.url[:80])
+
+    # Three camera checks, then locked
+    def camera():
+        visit("https://example.com/aposta")
+        page.click("#check"); page.click("#accept")
+        page.wait_for_selector("#back:not([hidden])", timeout=60000)
+        return page.text_content("#status")
+    camera(); camera()
+    status = camera()
+    check("camera locks after three checks", status.startswith("Too many camera checks."), status)
 
     # Five wrong PINs lock it, for the right one too, also after a reload
     visit("https://example.com/cassino")

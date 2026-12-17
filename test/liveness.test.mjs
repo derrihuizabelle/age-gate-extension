@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { yawRatio, isFrontal, turned, randomDirection, randomDelayMs } from '../liveness.js';
+import { yawRatio, isFrontal, turned, sameFace, randomDirection, randomDelayMs } from '../liveness.js';
 
 // Only points 0, 16 (jaw ends) and 30 (nose tip) matter.
 const face = (noseX) => Object.assign(Array(68).fill({ x: 0 }), { 0: { x: 100 }, 16: { x: 200 }, 30: { x: noseX } });
@@ -18,4 +18,6 @@ for (let i = 0; i < 100; i++) {
   const d = randomDelayMs();
   assert.ok(d >= 1000 && d < 4000);
 }
+assert.ok(sameFace([0, 0, 0], [0.3, 0, 0.3]));
+assert.ok(!sameFace([0, 0, 0], [0.4, 0, 0.4]));
 console.log('liveness ok');
