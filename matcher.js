@@ -22,21 +22,33 @@ export function findBlockedWord(url, words) {
   return words.find((w) => tokens.has(normalize(w))) ?? null;
 }
 
-// Host equal to a listed site or one of its subdomains: "betano.com" blocks
-// "www.betano.com" and "betano.com." (same host, fully qualified) but not "notbetano.com".
-export function findBlockedSite(url, sites) {
-  let host;
-  try { host = new URL(url).hostname.toLowerCase().replace(/\.$/, ''); } catch { return null; }
-  return sites.find((s) => host === s || host.endsWith(`.${s}`)) ?? null;
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/\.$/, ''); } catch { return null; }
 }
 
-// What an unlock of this URL covers; empty when nothing blocks it. A listed site is
-// unlocked as a whole. Otherwise each matched word is unlocked on that host only
-// ("www." ignored), so unlocking "bet" does not also open "bet porn".
+// Google Translate serves "www.betano.com" from "www-betano-com.translate.goog".
+const untranslate = (host) => (host?.endsWith('.translate.goog')
+  ? host.slice(0, -'.translate.goog'.length).replace(/--?/g, (dash) => (dash === '--' ? '-' : '.'))
+  : host);
+
+// Same site or a subdomain: "betano.com" covers "www.betano.com" but not "notbetano.com".
+const belongsTo = (host, site) => host === site || !!host?.endsWith(`.${site}`);
+
+// Looks at the page's own host and at full addresses inside the URL, which is how
+// translators and archives open another site ("web.archive.org/web/2024/https://betano.com").
+export function findBlockedSite(url, sites) {
+  const inner = decode(url).match(/https?:\/+[^/?#&\s]+/gi) ?? [];
+  const hosts = [url, ...inner].map((u) => untranslate(hostOf(u)));
+  return sites.find((s) => hosts.some((h) => belongsTo(h, s))) ?? null;
+}
+
+// What an unlock of this URL covers; empty when nothing blocks it. A page on a listed
+// site needs that site only. Elsewhere each matched word is unlocked on that host only
+// ("www." ignored). Everything matched must be unlocked: "bet" does not open "bet porn".
 export function blockScopes(url, { blockedWords, blockedSites }) {
-  const site = findBlockedSite(url, blockedSites);
-  if (site) return [site];
-  return blockedWords
-    .filter((w) => findBlockedWord(url, [w]))
-    .map((w) => `${new URL(url).host.replace(/^www\./, '')} ${w}`);
+  const matched = blockedSites.filter((s) => findBlockedSite(url, [s]));
+  const host = untranslate(hostOf(url));
+  if (blockedSites.some((s) => belongsTo(host, s))) return matched;
+  const words = blockedWords.filter((w) => findBlockedWord(url, [w]));
+  return [...matched, ...words.map((w) => `${new URL(url).host.replace(/^www\./, '')} ${w}`)];
 }

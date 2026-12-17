@@ -23,7 +23,8 @@ const FAIL_MESSAGES = {
   estimated: 'Could not confirm you are an adult. The page stays blocked. A parent can use the PIN.',
 };
 
-back.onclick = () => location.replace(`blocked.html?u=${encodeURIComponent(target)}`);
+const goBack = () => location.replace(`blocked.html?u=${encodeURIComponent(target)}`);
+back.onclick = goBack;
 
 // Fewer samples than needed counts as a failure: the page stays blocked.
 function decide(ages, minAge) {
@@ -125,4 +126,8 @@ async function run() {
   }
 }
 
-run();
+// Consent is given on the block page and is good for one check of one URL. Opening or
+// reloading this page without it goes back there, with the camera off.
+const consented = target !== null && sessionStorage.getItem('consent') === target;
+sessionStorage.removeItem('consent');
+if (consented) run(); else goBack();

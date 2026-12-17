@@ -10,6 +10,7 @@
   <main>
     <h1 id="title">This page is blocked</h1>
     <p id="reason">It is on the block list your family set up. An adult can unlock it with a quick age check or the parent PIN.</p>
+    <p class="url" id="url"></p>
     <div class="actions">
       <button class="primary" id="check">Check age with camera</button>
       <button id="pin-open">Parent PIN</button>
@@ -30,6 +31,7 @@
 
   <dialog id="pin" aria-labelledby="pin-title">
     <h2 id="pin-title">Parent PIN</h2>
+    <p>This unlocks <strong class="url" id="scope"></strong> for <span id="minutes"></span> minutes.</p>
     <form id="pin-form">
       <label for="pin-input">PIN</label><br>
       <input id="pin-input" type="password" inputmode="numeric" autocomplete="off" required>

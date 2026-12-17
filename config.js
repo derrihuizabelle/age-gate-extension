@@ -31,3 +31,21 @@ export async function isAllowed(url) {
     return false;
   }
 }
+
+const MAX_WRONG_PINS = 5;
+const PIN_LOCK_MS = 5 * 60_000;
+
+// Wrong tries live in storage.local, so closing the browser does not reset them. The
+// lock makes tries run one at a time, so parallel ones (several tabs) all count.
+export function checkPin(pin) {
+  return navigator.locks.request('pin', async () => {
+    const { pinSha256 } = await loadConfig();
+    const { wrongPins = 0, pinLockedUntil = 0 } = await chrome.storage.local.get(['wrongPins', 'pinLockedUntil']);
+    if (pinLockedUntil > Date.now()) return { ok: false, lockedUntil: pinLockedUntil };
+    const ok = (await sha256(pin)) === pinSha256;
+    const wrong = ok ? 0 : wrongPins + 1;
+    const lockedUntil = wrong >= MAX_WRONG_PINS ? Date.now() + PIN_LOCK_MS : 0;
+    await chrome.storage.local.set({ wrongPins: lockedUntil ? 0 : wrong, pinLockedUntil: lockedUntil });
+    return { ok, lockedUntil };
+  });
+}

@@ -15,13 +15,16 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f"  ({detail})" if detail else ""))
 
 class Redirect(BaseHTTPRequestHandler):
-    """/go -> /bet, /fine -> /ok, betano.com -> www.betano.com; /bet/spa rewrites its own URL."""
+    """/go -> /bet, /fine -> /ok, betano.com -> www.betano.com; /bet/spa rewrites its own URL;
+    /frame/<host> embeds that host."""
     def do_GET(self):
         to = {"/go": "/bet", "/fine": "/ok"}.get(self.path)
         host = self.headers["Host"]
         if host.startswith("betano.com"):
             to = f"http://www.{host}/"
         body = b"<script>setTimeout(() => history.replaceState(0, '', '/bet/spa?sid=1'), 500)</script>" if self.path == "/bet/spa" else b""
+        if self.path.startswith("/frame/"):
+            body = f'<iframe src="http://{self.path[7:]}/?id=a1bet2"></iframe>'.encode()
         self.send_response(302 if to else 200)
         if to:
             self.send_header("Location", to)
@@ -79,6 +82,26 @@ with sync_playwright() as p:
     u = visit(local + "/fine")
     check("redirect to an allowed URL is not blocked", u == local + "/ok", u[:80])
 
+    u = visit(f"{local}/frame/www.betano.com:{server.server_port}")
+    check("blocked site in a frame blocks the page", "/blocked.html" in u, u[:80])
+    u = visit(f"{local}/frame/localhost:{server.server_port}")
+    check("word in a frame's query does not block the page", "/frame/" in u and "blocked.html" not in u, u[:80])
+
+    # Camera needs consent on the block page first
+    visit(f"chrome-extension://{ext_id}/verify.html?u={local}/bet")
+    check("camera page without consent goes back to the block page", "/blocked.html" in page.url, page.url[:80])
+
+    # Extension pages cannot load from outside, not even an image
+    loaded = page.evaluate("(src) => new Promise((r) => { const i = new Image(); i.onload = i.onerror = () => r('tried'); document.addEventListener('securitypolicyviolation', () => r('refused')); i.src = src; })", local + "/leak")
+    check("extension page cannot request an outside image", loaded == "refused", loaded)
+
+    # The PIN dialog says what it opens
+    visit("https://www.google.com/search?q=bet")
+    page.click("#pin-open")
+    check("PIN dialog names what it unlocks", page.text_content("#scope") == "“bet” on google.com", page.text_content("#scope"))
+    visit("https://www.betano.com/")
+    check("block page shows the URL", page.text_content("#url") == "https://www.betano.com/", page.text_content("#url"))
+
     # Wrong then right PIN
     visit("https://example.com/bet")
     page.click("#pin-open"); page.fill("#pin-input", "0000"); page.keyboard.press("Enter")
@@ -116,6 +139,22 @@ with sync_playwright() as p:
     page.wait_for_selector("#back:not([hidden])", timeout=30000)
     status = page.text_content("#status")
     check("camera without face stays blocked", "stays blocked" in status, status)
+
+    page.reload()
+    page.wait_for_timeout(1000)
+    check("reloading the camera page asks for consent again", "/blocked.html" in page.url, page.url[:80])
+
+    # Five wrong PINs lock it, for the right one too, also after a reload
+    visit("https://example.com/cassino")
+    page.click("#pin-open")
+    for _ in range(5):
+        page.fill("#pin-input", "0000"); page.keyboard.press("Enter")
+        page.wait_for_timeout(200)
+    page.reload()
+    page.click("#pin-open"); page.fill("#pin-input", "1234"); page.keyboard.press("Enter")
+    page.wait_for_timeout(1500)
+    status = page.text_content("#pin-status") if "/blocked.html" in page.url else page.url
+    check("five wrong PINs lock the right one", status.startswith("Too many wrong PINs."), status)
 
     ctx.close()
 

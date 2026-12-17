@@ -38,6 +38,16 @@ assert.deepEqual(scopes('https://bet365.com/'), ['bet365.com bet']);
 assert.deepEqual(scopes('https://www.bet365.com/pt'), ['bet365.com bet']);
 assert.deepEqual(scopes('https://www.google.com/search?q=bet+porn'), ['google.com porn', 'google.com bet']);
 assert.deepEqual(scopes('https://example.com/'), []);
+// Sites opened through another one
+assert.deepEqual(scopes('https://www-betano-com.translate.goog/pt?_x_tr_sl=auto'), ['betano.com']);
+assert.deepEqual(scopes('https://my--site-com.translate.goog/'), []);
+assert.deepEqual(scopes('https://translate.google.com/translate?tl=pt&u=https%3A%2F%2Fbetano.com%2F'), ['betano.com']);
+assert.deepEqual(scopes('https://web.archive.org/web/2024/https://www.betano.com/'), ['betano.com']);
+assert.deepEqual(scopes('https://example.com/?u=https://notbetano.com'), []);
+// One unlocked site must not carry another blocked site or word along
+assert.deepEqual(blockScopes('https://web.archive.org/web/2024/https://pornhub.com/?x=https://betano.com',
+  { blockedWords: [], blockedSites: ['betano.com', 'pornhub.com'] }), ['betano.com', 'pornhub.com']);
+assert.deepEqual(scopes('https://www.google.com/search?q=porn+https://betano.com'), ['betano.com', 'google.com porn']);
 // Shipped list covers plurals
 const { blockedWords } = JSON.parse(readFileSync(new URL('../config.json', import.meta.url)));
 for (const w of ['apostas', 'cassinos', 'bets']) {

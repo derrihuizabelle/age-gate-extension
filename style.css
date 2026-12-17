@@ -11,4 +11,5 @@ dialog { max-width: 28rem; border-radius: .75rem; border: 1px solid #8886; paddi
 input { font: inherit; padding: .6rem; border-radius: .5rem; border: 1px solid #8888; width: 8rem; letter-spacing: .3em; }
 video { width: 100%; border-radius: .75rem; background: #000; transform: scaleX(-1); }
 .status { min-height: 1.5em; font-weight: 600; }
+.url { overflow-wrap: anywhere; }
 .small { font-size: .875rem; opacity: .8; }
